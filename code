@@ -1,0 +1,288 @@
+import pandas as pd
+import numpy as np
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import precision_recall_fscore_support, classification_report
+from sklearn.preprocessing import StandardScaler
+
+# Load data
+WELFake_df = pd.read_csv("WELFake_Dataset.csv")
+
+# 1. Handle missing values
+WELFake_df['title'] = WELFake_df['title'].fillna('')
+WELFake_df['text'] = WELFake_df['text'].fillna('')
+
+# 2. Combine title and text for word counting
+WELFake_df['combined_text'] = WELFake_df['title'] + ' ' + WELFake_df['text']
+
+# 3. Create word count feature
+WELFake_df['word_count'] = WELFake_df['combined_text'].apply(lambda x: len(str(x).split()))
+
+# 4. Categorize text length into High, Medium, Low
+low_threshold = WELFake_df['word_count'].quantile(0.33)
+high_threshold = WELFake_df['word_count'].quantile(0.66)
+
+def categorize_text_length(word_count):
+    if word_count <= low_threshold:
+        return 'Low Text'
+    elif word_count <= high_threshold:
+        return 'Medium Text'
+    else:
+        return 'High Text'
+
+WELFake_df['text_category'] = WELFake_df['word_count'].apply(categorize_text_length)
+
+# 5. Prepare features for logistic regression
+vectorizer = CountVectorizer(max_features=5000, stop_words='english')
+X_text_features = vectorizer.fit_transform(WELFake_df['combined_text'])
+
+# Add word count as an additional feature
+from scipy.sparse import hstack
+X_word_count = WELFake_df['word_count'].values.reshape(-1, 1)
+
+# Combine text features with word count
+X = hstack([X_text_features, X_word_count])
+y = WELFake_df['label']
+
+# Get text categories before splitting
+text_categories = WELFake_df['text_category'].values
+
+# 6. Split data into train and test sets
+X_train, X_test, y_train, y_test, idx_train, idx_test = train_test_split(
+    X, y, range(len(y)), test_size=0.2, random_state=42, stratify=y
+)
+
+# Get text categories for test set using the indices
+test_categories = text_categories[idx_test]
+
+# 7. Train logistic regression model
+print("\nTraining logistic regression model...")
+LogReg = LogisticRegression(max_iter=1000, random_state=42)
+LogReg.fit(X_train, y_train)
+
+# 8. Print model information
+print('\nClasses:', LogReg.classes_)
+print('Intercept:', LogReg.intercept_)
+print('Coefficients shape:', LogReg.coef_.shape)
+
+# 9. Make predictions on test set
+y_pred = LogReg.predict(X_test)
+
+# 10. Create evaluation tables
+
+def create_evaluation_table(y_true, y_pred, subset_name):
+    """Create evaluation table for a given subset of data"""
+    precision, recall, f1, _ = precision_recall_fscore_support(y_true, y_pred, average=None)
+    
+    table = pd.DataFrame({
+        'Precision': precision,
+        'Recall': recall,
+        'F1-score': f1
+    }, index=['Fake News (0)', 'Real News (1)'])
+    
+    print(f"\n{'='*60}")
+    print(f"Evaluation for {subset_name}")
+    print('='*60)
+    print(table.round(3))
+    print("\nClassification Report:")
+    print(classification_report(y_true, y_pred, target_names=['Fake News', 'Real News']))
+    
+    return table
+
+# Table 1: Entire dataset evaluation
+print("\n" + "="*60)
+print("Table 1: Evaluation on Entire Test Dataset")
+print("="*60)
+table1 = create_evaluation_table(y_test, y_pred, "Entire Test Dataset")
+
+# Table 2: Evaluate by text category for ALL test data
+print("\n" + "="*60)
+print("Table 2: Evaluation by Text Category (All Test Data)")
+print("="*60)
+
+# Initialize dictionary to store results by category
+category_results = {
+    'Low Text': {'y_true': [], 'y_pred': []},
+    'Medium Text': {'y_true': [], 'y_pred': []},
+    'High Text': {'y_true': [], 'y_pred': []}
+}
+
+# Group predictions by text category
+for i, category in enumerate(test_categories):
+    category_results[category]['y_true'].append(y_test.iloc[i] if hasattr(y_test, 'iloc') else y_test[i])
+    category_results[category]['y_pred'].append(y_pred[i])
+
+# Create evaluation tables for each category
+tables_by_category = {}
+for category, data in category_results.items():
+    if len(data['y_true']) > 0:
+        print(f"\n{category}:")
+        precision, recall, f1, _ = precision_recall_fscore_support(
+            data['y_true'], data['y_pred'], average='macro'
+        )
+        tables_by_category[category] = {
+            'Precision': precision,
+            'Recall': recall,
+            'F1-score': f1
+        }
+        print(f"  Macro Precision: {precision:.3f}")
+        print(f"  Macro Recall: {recall:.3f}")
+        print(f"  Macro F1-score: {f1:.3f}")
+
+
+
+# Filter test data for fake news
+fake_news_mask = (y_test == 0).values
+fake_news_indices = np.where(fake_news_mask)[0]
+fake_y_true = y_test.iloc[fake_news_indices] if hasattr(y_test, 'iloc') else y_test[fake_news_indices]
+fake_y_pred = y_pred[fake_news_indices]
+
+table3 = create_evaluation_table(fake_y_true, fake_y_pred, "Fake News Only")
+
+# Table 4: Evaluation for Real News only (label = 1)
+print("\n" + "="*60)
+print("Table 4: Evaluation for Real News Only (label = 1)")
+print("="*60)
+
+# Filter test data for real news
+real_news_mask = (y_test == 1).values
+real_news_indices = np.where(real_news_mask)[0]
+real_y_true = y_test.iloc[real_news_indices] if hasattr(y_test, 'iloc') else y_test[real_news_indices]
+real_y_pred = y_pred[real_news_indices]
+
+table4 = create_evaluation_table(real_y_true, real_y_pred, "Real News Only")
+
+# 11. Create the main requested table: [Precision | Recall | F1-score] for [High Text | Low Text | Medium Text]
+print("\n" + "="*80)
+print("MAIN REQUESTED TABLE: Text Category Analysis")
+print("="*80)
+
+# Create a comprehensive table for each text category
+detailed_table_data = []
+
+for category in ['Low Text', 'Medium Text', 'High Text']:
+    # Get indices for this category in test set
+    cat_indices = np.where(test_categories == category)[0]
+    
+    if len(cat_indices) > 0:
+        # Get true and predicted labels for this category
+        cat_y_true = y_test.iloc[cat_indices] if hasattr(y_test, 'iloc') else y_test[cat_indices]
+        cat_y_pred = y_pred[cat_indices]
+        
+        # Calculate metrics
+        precision, recall, f1, _ = precision_recall_fscore_support(
+            cat_y_true, cat_y_pred, average='macro'
+        )
+        
+        detailed_table_data.append({
+            'Text Category': category,
+            'Precision': precision,
+            'Recall': recall,
+            'F1-score': f1
+        })
+
+# Create and display the main table
+main_table = pd.DataFrame(detailed_table_data)
+main_table.set_index('Text Category', inplace=True)
+print("\nMain Table: Performance Metrics by Text Category")
+print("(Macro-averaged for each text length category)")
+print("-" * 60)
+print(main_table.round(3))
+
+# 12. Additional: Create separate tables for Fake and Real news by text category
+print("\n" + "="*80)
+print("ADDITIONAL TABLES: Fake vs Real News by Text Category")
+print("="*80)
+
+# For Fake News (label=0)
+print("\nFor FAKE NEWS (label=0) by Text Category:")
+fake_by_category_data = []
+
+for category in ['Low Text', 'Medium Text', 'High Text']:
+    # Get indices for this category in test set
+    cat_indices = np.where(test_categories == category)[0]
+    
+    if len(cat_indices) > 0:
+        # Get true and predicted labels for this category
+        cat_y_true = y_test.iloc[cat_indices] if hasattr(y_test, 'iloc') else y_test[cat_indices]
+        cat_y_pred = y_pred[cat_indices]
+        
+        # Filter for fake news only (label=0)
+        fake_in_cat_mask = (cat_y_true == 0).values
+        if fake_in_cat_mask.any():
+            fake_cat_y_true = cat_y_true.iloc[fake_in_cat_mask] if hasattr(cat_y_true, 'iloc') else cat_y_true[fake_in_cat_mask]
+            fake_cat_y_pred = cat_y_pred[fake_in_cat_mask]
+            
+            # Calculate metrics for fake news in this category
+            precision, recall, f1, _ = precision_recall_fscore_support(
+                fake_cat_y_true, fake_cat_y_pred, average='binary', pos_label=0
+            )
+            
+            fake_by_category_data.append({
+                'Text Category': category,
+                'Precision': precision,
+                'Recall': recall,
+                'F1-score': f1
+            })
+
+fake_by_category_table = pd.DataFrame(fake_by_category_data)
+if not fake_by_category_table.empty:
+    fake_by_category_table.set_index('Text Category', inplace=True)
+    print(fake_by_category_table.round(3))
+else:
+    print("No fake news samples in one or more categories.")
+
+# For Real News (label=1)
+print("\nFor REAL NEWS (label=1) by Text Category:")
+real_by_category_data = []
+
+for category in ['Low Text', 'Medium Text', 'High Text']:
+    # Get indices for this category in test set
+    cat_indices = np.where(test_categories == category)[0]
+    
+    if len(cat_indices) > 0:
+        # Get true and predicted labels for this category
+        cat_y_true = y_test.iloc[cat_indices] if hasattr(y_test, 'iloc') else y_test[cat_indices]
+        cat_y_pred = y_pred[cat_indices]
+        
+        # Filter for real news only (label=1)
+        real_in_cat_mask = (cat_y_true == 1).values
+        if real_in_cat_mask.any():
+            real_cat_y_true = cat_y_true.iloc[real_in_cat_mask] if hasattr(cat_y_true, 'iloc') else cat_y_true[real_in_cat_mask]
+            real_cat_y_pred = cat_y_pred[real_in_cat_mask]
+            
+            # Calculate metrics for real news in this category
+            precision, recall, f1, _ = precision_recall_fscore_support(
+                real_cat_y_true, real_cat_y_pred, average='binary', pos_label=1
+            )
+            
+            real_by_category_data.append({
+                'Text Category': category,
+                'Precision': precision,
+                'Recall': recall,
+                'F1-score': f1
+            })
+
+real_by_category_table = pd.DataFrame(real_by_category_data)
+if not real_by_category_table.empty:
+    real_by_category_table.set_index('Text Category', inplace=True)
+    print(real_by_category_table.round(3))
+else:
+    print("No real news samples in one or more categories.")
+
+# 13. Summary statistics
+print("\n" + "="*80)
+print("SUMMARY STATISTICS")
+print("="*80)
+print(f"Total samples: {len(WELFake_df)}")
+print(f"Training samples: {X_train.shape[0]}")
+print(f"Test samples: {X_test.shape[0]}")
+print(f"\nClass distribution in test set:")
+print(f"  Fake News (0): {(y_test == 0).sum()}")
+print(f"  Real News (1): {(y_test == 1).sum()}")
+print(f"\nText category distribution in test set:")
+for category in ['Low Text', 'Medium Text', 'High Text']:
+    count = (test_categories == category).sum()
+    print(f"  {category}: {count} samples")
+print(f"\nModel accuracy on test set: {LogReg.score(X_test, y_test):.3f}")
